@@ -434,8 +434,24 @@
       </table>
     </div>
 
-    <p class="text-center text-xs text-gray-400 mt-8" x-show="!loading && links.length > 0"
-      x-text="links.length + ' link' + (links.length !== 1 ? 's' : '') + (activeTag || query ? ' matching' : ' total')"></p>
+    <p class="text-center text-xs text-gray-400 mt-6"
+      x-show="!loading && links.length > 0"
+      x-text="links.length + ' / ' + totalCount + ' link' + (totalCount !== 1 ? 's' : '')"></p>
+
+    <!-- Load more -->
+    <div x-show="!loading && offset < totalCount" class="flex justify-center mt-4 mb-8">
+      <button
+        @click="loadMore()"
+        :disabled="loadingMore"
+        class="flex items-center gap-2 bg-white border border-gray-200 hover:bg-gray-50 text-gray-600 text-sm font-medium px-6 py-2.5 rounded-xl transition-colors disabled:opacity-50"
+      >
+        <svg x-show="loadingMore" class="spinner w-4 h-4" fill="none" viewBox="0 0 24 24">
+          <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
+          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"/>
+        </svg>
+        <span x-text="loadingMore ? 'Loading…' : 'Load more (' + (totalCount - offset) + ' remaining)'"></span>
+      </button>
+    </div>
   </section>
 </main>
 
@@ -590,7 +606,10 @@ function app() {
     activeTag: null,
     activeStatus: '',
     loading: true,
+    loadingMore: false,
     totalCount: 0,
+    offset: 0,
+    pageSize: 50,
     aiMode: false,
     aiSearching: false,
     aiAnswer: '',
@@ -726,14 +745,35 @@ function app() {
 
     async fetchLinks() {
       this.loading = true;
+      this.offset = 0;
       const params = new URLSearchParams();
       if (this.query)        params.set('q', this.query);
       if (this.activeTag)    params.set('tag', this.activeTag);
       if (this.activeStatus) params.set('status', this.activeStatus);
+      params.set('limit', this.pageSize);
+      params.set('offset', 0);
       const res = await fetch('/api/links?' + params.toString());
-      this.links = await res.json();
-      this.totalCount = this.query || this.activeTag ? this.totalCount : this.links.length;
+      const data = await res.json();
+      this.links = data.links;
+      this.totalCount = data.total;
+      this.offset = data.links.length;
       this.loading = false;
+    },
+
+    async loadMore() {
+      if (this.loadingMore) return;
+      this.loadingMore = true;
+      const params = new URLSearchParams();
+      if (this.query)        params.set('q', this.query);
+      if (this.activeTag)    params.set('tag', this.activeTag);
+      if (this.activeStatus) params.set('status', this.activeStatus);
+      params.set('limit', this.pageSize);
+      params.set('offset', this.offset);
+      const res = await fetch('/api/links?' + params.toString());
+      const data = await res.json();
+      this.links = this.links.concat(data.links);
+      this.offset += data.links.length;
+      this.loadingMore = false;
     },
 
     async fetchTags() {
@@ -851,6 +891,8 @@ function app() {
         this.aiAnswer = data.answer || '';
         this.aiSources = data.sources || [];
         this.links = data.sources || [];
+        this.totalCount = this.links.length;
+        this.offset = this.links.length;
       } catch (e) {
         console.error(e);
         this.aiAnswer = 'Error generating answer. Please try again.';
@@ -865,6 +907,7 @@ function app() {
       this.links = [];
       this.allTags = [];
       this.totalCount = 0;
+      this.offset = 0;
     },
 
     async deleteLink(link) {

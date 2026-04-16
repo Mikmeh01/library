@@ -2,6 +2,7 @@ import sqlite3
 import json
 import os
 import math
+import numpy as np
 
 DB_PATH = os.path.join(os.path.dirname(__file__), "links.db")
 
@@ -77,7 +78,10 @@ def upsert_link(url, title, summary, tags, domain, date_sent, embedding=None):
               json.dumps(embedding) if embedding else None))
 
 
-def get_all_links(search=None, tag=None, status=None):
+PAGE_SIZE = 50
+
+
+def get_all_links(search=None, tag=None, status=None, limit=PAGE_SIZE, offset=0):
     with get_conn() as conn:
         if search:
             rows = conn.execute("""
@@ -85,7 +89,8 @@ def get_all_links(search=None, tag=None, status=None):
                 JOIN links_fts f ON l.id = f.rowid
                 WHERE links_fts MATCH ?
                 ORDER BY rank
-            """, (search,)).fetchall()
+                LIMIT ? OFFSET ?
+            """, (search, limit, offset)).fetchall()
         else:
             query = "SELECT * FROM links WHERE 1=1"
             params = []
@@ -95,23 +100,48 @@ def get_all_links(search=None, tag=None, status=None):
             if status:
                 query += " AND status = ?"
                 params.append(status)
-            query += " ORDER BY date_sent DESC, date_added DESC"
+            query += " ORDER BY date_sent DESC, date_added DESC LIMIT ? OFFSET ?"
+            params.extend([limit, offset])
             rows = conn.execute(query, params).fetchall()
 
     result = []
     for row in rows:
         d = dict(row)
         d["tags"] = json.loads(d["tags"] or "[]")
+        d.pop("embedding", None)
         result.append(d)
     return result
 
 
-def get_all_tags():
+def count_links(search=None, tag=None, status=None) -> int:
+    """Return total count matching the same filters as get_all_links."""
     with get_conn() as conn:
-        rows = conn.execute("SELECT tags FROM links").fetchall()
+        if search:
+            row = conn.execute("""
+                SELECT count(*) FROM links l
+                JOIN links_fts f ON l.id = f.rowid
+                WHERE links_fts MATCH ?
+            """, (search,)).fetchone()
+        else:
+            query = "SELECT count(*) FROM links WHERE 1=1"
+            params = []
+            if tag:
+                query += " AND tags LIKE ?"
+                params.append(f'%"{tag}"%')
+            if status:
+                query += " AND status = ?"
+                params.append(status)
+            row = conn.execute(query, params).fetchone()
+    return row[0] if row else 0
+
+
+def get_all_tags():
+    """Return sorted list of all tags without loading full rows."""
+    with get_conn() as conn:
+        rows = conn.execute("SELECT DISTINCT tags FROM links WHERE tags != '[]'").fetchall()
     tag_set = set()
     for row in rows:
-        for t in json.loads(row["tags"] or "[]"):
+        for t in json.loads(row[0] or "[]"):
             tag_set.add(t)
     return sorted(tag_set)
 
@@ -141,6 +171,7 @@ def delete_all_links():
 
 
 def _cosine_similarity(a: list, b: list) -> float:
+    # Kept for single-pair use; bulk search uses numpy below
     dot = sum(x * y for x, y in zip(a, b))
     norm_a = math.sqrt(sum(x * x for x in a))
     norm_b = math.sqrt(sum(x * x for x in b))
@@ -209,21 +240,51 @@ def save_embedding(link_id: int, embedding: list):
 
 
 def semantic_search(query_embedding: list, top_k: int = 20) -> list:
-    """Return links sorted by cosine similarity to query_embedding."""
+    """
+    Return links sorted by cosine similarity to query_embedding.
+    Uses numpy for a single vectorised pass — much faster than row-by-row Python.
+    """
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT * FROM links WHERE embedding IS NOT NULL"
+            "SELECT id, url, title, summary, tags, domain, date_sent, date_added, status, embedding "
+            "FROM links WHERE embedding IS NOT NULL"
         ).fetchall()
 
-    scored = []
+    if not rows:
+        return []
+
+    # Build matrix of all embeddings in one pass
+    meta = []
+    embeddings = []
     for row in rows:
-        emb = json.loads(row["embedding"])
-        score = _cosine_similarity(query_embedding, emb)
+        embeddings.append(json.loads(row["embedding"]))
         d = dict(row)
         d["tags"] = json.loads(d["tags"] or "[]")
         d.pop("embedding", None)
-        d["score"] = round(score, 4)
-        scored.append(d)
+        meta.append(d)
 
-    scored.sort(key=lambda x: x["score"], reverse=True)
-    return scored[:top_k]
+    matrix = np.array(embeddings, dtype=np.float32)       # (N, D)
+    query = np.array(query_embedding, dtype=np.float32)   # (D,)
+
+    # Normalise rows and query, then dot product = cosine similarity
+    matrix_norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+    matrix_norms[matrix_norms == 0] = 1e-9
+    matrix_unit = matrix / matrix_norms
+
+    query_norm = np.linalg.norm(query)
+    if query_norm == 0:
+        return []
+    query_unit = query / query_norm
+
+    scores = matrix_unit @ query_unit  # (N,)
+
+    # Grab top_k indices
+    top_indices = np.argpartition(scores, -min(top_k, len(scores)))[-top_k:]
+    top_indices = top_indices[np.argsort(scores[top_indices])[::-1]]
+
+    result = []
+    for i in top_indices:
+        d = meta[i]
+        d["score"] = round(float(scores[i]), 4)
+        result.append(d)
+    return result

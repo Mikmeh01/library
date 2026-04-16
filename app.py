@@ -49,8 +49,11 @@ def api_links():
     search = request.args.get("q", "").strip() or None
     tag = request.args.get("tag", "").strip() or None
     status = request.args.get("status", "").strip() or None
-    links = db.get_all_links(search=search, tag=tag, status=status)
-    return jsonify(links)
+    limit = min(int(request.args.get("limit", db.PAGE_SIZE)), 200)
+    offset = int(request.args.get("offset", 0))
+    links = db.get_all_links(search=search, tag=tag, status=status, limit=limit, offset=offset)
+    total = db.count_links(search=search, tag=tag, status=status)
+    return jsonify({"links": links, "total": total, "offset": offset, "limit": limit})
 
 
 @app.route("/api/tags")

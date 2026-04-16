@@ -1,0 +1,1019 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Link Aggregator</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+  <style>
+    [x-cloak] { display: none !important; }
+    .card-hover { transition: box-shadow .15s, transform .15s; }
+    .card-hover:hover { box-shadow: 0 8px 24px rgba(0,0,0,.12); transform: translateY(-1px); }
+    .tag { cursor: pointer; transition: background .1s; }
+    .favicon { width:16px; height:16px; object-fit:contain; }
+    .spinner { animation: spin 1s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body class="bg-gray-50 min-h-screen" x-data="app()" x-init="init()" x-cloak>
+
+<!-- ── HEADER ── -->
+<header class="bg-white border-b border-gray-200 sticky top-0 z-20 shadow-sm">
+  <div class="max-w-screen-xl mx-auto px-4">
+
+    <!-- Row 1: Logo + Actions -->
+    <div class="flex items-center justify-between gap-3 py-2 border-b border-gray-100">
+      <div class="flex items-center gap-2 shrink-0">
+        <span class="text-xl">🔗</span>
+        <span class="font-bold text-base text-gray-800">Link Aggregator</span>
+      </div>
+      <div class="flex items-center gap-2 flex-wrap justify-end">
+        <!-- Add link -->
+        <button
+          @click="showAdd = true"
+          class="flex items-center gap-1.5 bg-green-600 hover:bg-green-700 text-white text-sm font-medium px-3 py-1.5 rounded-lg transition-colors"
+        >
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/>
+          </svg>
+          Add link
+        </button>
+        <!-- Import -->
+        <button
+          @click="showImport = true"
+          class="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-3 py-1.5 rounded-lg transition-colors"
+        >
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5 5-5M12 15V3"/>
+          </svg>
+          Import
+        </button>
+        <!-- Index for AI -->
+        <button
+          @click="backfillEmbeddings()"
+          :disabled="backfilling"
+          x-show="!backfilling"
+          class="flex items-center gap-1.5 bg-purple-100 hover:bg-purple-200 text-purple-700 text-sm font-medium px-3 py-1.5 rounded-lg transition-colors disabled:opacity-50"
+          title="Generate AI embeddings for existing links so they appear in AI search"
+        >
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.347.346A3.003 3.003 0 0112 15a3.003 3.003 0 01-2.121-.879l-.347-.346z"/>
+          </svg>
+          Index for AI
+        </button>
+        <div x-show="backfilling || backfillStatus" class="flex items-center gap-1.5 text-purple-600 text-sm">
+          <svg x-show="backfilling" class="spinner w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24">
+            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
+            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"/>
+          </svg>
+          <span x-text="backfillStatus" class="text-xs"></span>
+        </div>
+        <!-- Divider -->
+        <div class="h-5 w-px bg-gray-200 mx-1"></div>
+        <!-- Model selector -->
+        <select
+          x-model="selectedModel"
+          @change="setModel()"
+          class="text-xs border border-gray-200 rounded-lg px-2 py-1.5 bg-gray-50 text-gray-600 focus:outline-none focus:ring-2 focus:ring-blue-400"
+          title="AI model for summaries and tags"
+        >
+          <template x-for="m in availableModels" :key="m">
+            <option :value="m" x-text="m"></option>
+          </template>
+        </select>
+        <!-- Clear all -->
+        <button
+          @click="clearAll()"
+          class="flex items-center gap-1.5 bg-gray-100 hover:bg-red-50 hover:text-red-600 text-gray-600 text-sm font-medium px-3 py-1.5 rounded-lg transition-colors"
+          title="Delete all links"
+        >
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6M1 7h22M8 7V5a2 2 0 012-2h4a2 2 0 012 2v2"/>
+          </svg>
+          Clear all
+        </button>
+        <!-- Export CSV -->
+        <a
+          href="/api/export/csv"
+          class="flex items-center gap-1.5 bg-gray-100 hover:bg-gray-200 text-gray-600 text-sm font-medium px-3 py-1.5 rounded-lg transition-colors"
+          title="Export as CSV"
+        >
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3M3 17v2a2 2 0 002 2h14a2 2 0 002-2v-2"/>
+          </svg>
+          CSV
+        </a>
+      </div>
+    </div>
+
+    <!-- Row 2: Search bar -->
+    <div class="py-2.5 flex items-center gap-2">
+      <!-- AI mode pill -->
+      <button
+        @click="aiMode = !aiMode; query = ''; aiAnswer = ''; aiSources = []; fetchLinks()"
+        :class="aiMode ? 'bg-purple-600 text-white border-purple-600' : 'bg-white text-gray-500 border-gray-300 hover:border-gray-400 hover:text-gray-700'"
+        class="shrink-0 flex items-center gap-1.5 text-sm font-medium px-3 py-2 rounded-lg border transition-colors"
+        title="Toggle AI semantic search"
+      >
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.347.346A3.003 3.003 0 0112 15a3.003 3.003 0 01-2.121-.879l-.347-.346z"/>
+        </svg>
+        <span x-text="aiMode ? 'AI' : 'AI'"></span>
+      </button>
+      <!-- Search input -->
+      <div class="relative flex-1">
+        <svg class="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-4.35-4.35M17 11A6 6 0 1 1 5 11a6 6 0 0 1 12 0z"/>
+        </svg>
+        <input
+          type="text"
+          :placeholder="aiMode ? 'Ask a question… e.g. links about flood risk in coastal cities' : 'Search titles, summaries, tags…'"
+          x-model="query"
+          @input="!aiMode && fetchLinks()"
+          @keydown.enter="aiMode ? askAI() : fetchLinks()"
+          class="w-full pl-10 pr-4 py-2.5 rounded-xl border text-sm focus:outline-none focus:ring-2 focus:bg-white transition-colors"
+          :class="aiMode
+            ? 'border-purple-300 bg-purple-50 focus:ring-purple-400 placeholder-purple-300'
+            : 'border-gray-300 bg-gray-50 focus:ring-blue-400 focus:border-blue-400'"
+        />
+      </div>
+      <!-- Ask button (AI mode only) -->
+      <button
+        x-show="aiMode"
+        @click="askAI()"
+        :disabled="aiSearching"
+        class="shrink-0 flex items-center gap-1.5 bg-purple-600 hover:bg-purple-700 text-white text-sm font-medium px-4 py-2.5 rounded-xl transition-colors disabled:opacity-50"
+      >
+        <svg x-show="aiSearching" class="spinner w-4 h-4" fill="none" viewBox="0 0 24 24">
+          <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
+          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"/>
+        </svg>
+        <span x-show="!aiSearching">Ask</span>
+        <span x-show="aiSearching">…</span>
+      </button>
+    </div>
+
+  </div>
+</header>
+
+<!-- ── MAIN ── -->
+<main class="mx-auto px-4 py-6 flex gap-6" :class="viewMode === 'table' ? 'max-w-screen-2xl' : 'max-w-6xl'">
+
+  <!-- Sidebar: tag filters -->
+  <aside class="hidden lg:block w-52 shrink-0">
+    <div class="sticky top-20">
+      <p class="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Filter by tag</p>
+      <ul class="space-y-1">
+        <li>
+          <button
+            @click="activeTag = null; fetchLinks()"
+            :class="activeTag === null ? 'bg-blue-100 text-blue-700 font-medium' : 'text-gray-600 hover:bg-gray-100'"
+            class="w-full text-left text-sm px-3 py-1.5 rounded-lg transition-colors"
+          >All links <span class="text-gray-400 font-normal" x-text="'(' + totalCount + ')'"></span></button>
+        </li>
+        <template x-for="tag in allTags" :key="tag">
+          <li>
+            <button
+              @click="activeTag = tag; fetchLinks()"
+              :class="activeTag === tag ? 'bg-blue-100 text-blue-700 font-medium' : 'text-gray-600 hover:bg-gray-100'"
+              class="w-full text-left text-sm px-3 py-1.5 rounded-lg transition-colors truncate"
+              x-text="tag"
+            ></button>
+          </li>
+        </template>
+      </ul>
+
+      <div class="mt-6">
+        <p class="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Status</p>
+        <div class="flex flex-col gap-1">
+          <template x-for="s in [{label:'All', val:''},{label:'Unread', val:'unread'},{label:'Read', val:'read'}]" :key="s.val">
+            <button
+              @click="activeStatus = s.val; fetchLinks()"
+              :class="activeStatus === s.val ? 'bg-blue-100 text-blue-700 font-medium' : 'text-gray-600 hover:bg-gray-100'"
+              class="w-full text-left text-sm px-3 py-1.5 rounded-lg transition-colors"
+              x-text="s.label"
+            ></button>
+          </template>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Link grid -->
+  <section class="flex-1 min-w-0">
+
+    <!-- Mobile tag pills -->
+    <div class="lg:hidden flex gap-2 flex-wrap mb-4">
+      <button @click="activeTag = null; fetchLinks()"
+        :class="activeTag === null ? 'bg-blue-600 text-white' : 'bg-white text-gray-600 border border-gray-200'"
+        class="tag text-xs px-3 py-1 rounded-full text-sm">All</button>
+      <template x-for="tag in allTags" :key="tag">
+        <button @click="activeTag = tag; fetchLinks()"
+          :class="activeTag === tag ? 'bg-blue-600 text-white' : 'bg-white text-gray-600 border border-gray-200'"
+          class="tag text-xs px-3 py-1 rounded-full" x-text="tag"></button>
+      </template>
+    </div>
+
+    <!-- View toggle -->
+    <div class="flex justify-end mb-3">
+      <div class="inline-flex rounded-lg border border-gray-200 overflow-hidden text-sm">
+        <button
+          @click="viewMode = 'cards'"
+          :class="viewMode === 'cards' ? 'bg-blue-600 text-white' : 'bg-white text-gray-600 hover:bg-gray-50'"
+          class="px-3 py-1.5 flex items-center gap-1.5 transition-colors"
+        >
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zm10 0a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zm10 0a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"/>
+          </svg>
+          Cards
+        </button>
+        <button
+          @click="viewMode = 'table'"
+          :class="viewMode === 'table' ? 'bg-blue-600 text-white' : 'bg-white text-gray-600 hover:bg-gray-50'"
+          class="px-3 py-1.5 flex items-center gap-1.5 border-l border-gray-200 transition-colors"
+        >
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M3 14h18M10 3v18M3 6a3 3 0 013-3h12a3 3 0 013 3v12a3 3 0 01-3 3H6a3 3 0 01-3-3V6z"/>
+          </svg>
+          Table
+        </button>
+      </div>
+    </div>
+
+    <!-- AI Answer panel -->
+    <div x-show="aiMode && (aiAnswering || aiAnswer)" class="mb-6 rounded-2xl border border-purple-200 bg-purple-50 overflow-hidden">
+      <!-- Thinking state -->
+      <div x-show="aiAnswering" class="flex items-center gap-3 px-5 py-4 text-purple-600 text-sm">
+        <svg class="spinner w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24">
+          <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
+          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"/>
+        </svg>
+        <span>Thinking…</span>
+      </div>
+      <!-- Answer -->
+      <div x-show="!aiAnswering && aiAnswer">
+        <div class="flex items-start gap-3 px-5 pt-4 pb-3">
+          <div class="mt-0.5 w-6 h-6 rounded-full bg-purple-600 flex items-center justify-center shrink-0">
+            <svg class="w-3.5 h-3.5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.347.346A3.003 3.003 0 0112 15a3.003 3.003 0 01-2.121-.879l-.347-.346z"/>
+            </svg>
+          </div>
+          <p class="text-gray-800 text-sm leading-relaxed whitespace-pre-wrap" x-text="aiAnswer"></p>
+        </div>
+        <!-- Source pills -->
+        <div x-show="aiSources.length > 0" class="px-5 pb-4 flex flex-wrap gap-1.5">
+          <template x-for="(s, i) in aiSources.slice(0, 8)" :key="s.id">
+            <a
+              :href="s.url" target="_blank" rel="noopener"
+              class="inline-flex items-center gap-1 text-xs bg-white border border-purple-200 text-purple-700 hover:bg-purple-100 rounded-full px-2.5 py-1 transition-colors"
+            >
+              <span class="font-medium text-purple-400" x-text="'[' + (i+1) + ']'"></span>
+              <span class="truncate max-w-[18rem]" x-text="s.title || s.url"></span>
+            </a>
+          </template>
+        </div>
+      </div>
+    </div>
+
+    <!-- Loading -->
+    <div x-show="loading" class="flex justify-center py-20">
+      <svg class="spinner w-8 h-8 text-blue-400" fill="none" viewBox="0 0 24 24">
+        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
+        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"/>
+      </svg>
+    </div>
+
+    <!-- Empty state -->
+    <div x-show="!loading && links.length === 0" class="text-center py-24">
+      <p class="text-4xl mb-3">📭</p>
+      <p class="text-gray-500 text-lg" x-text="query || activeTag ? 'No results found.' : 'No links yet. Import a WhatsApp export to get started.'"></p>
+    </div>
+
+    <!-- Cards -->
+    <div x-show="!loading && links.length > 0 && viewMode === 'cards'" class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+      <template x-for="link in links" :key="link.id">
+        <article
+          class="card-hover bg-white rounded-xl border border-gray-100 p-4 flex flex-col gap-3 relative group"
+          :class="link.status === 'read' ? 'opacity-60' : ''"
+        >
+          <!-- Top row: favicon + domain + delete -->
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <img
+                :src="'https://www.google.com/s2/favicons?sz=32&domain=' + link.domain"
+                class="favicon rounded"
+                :alt="link.domain"
+                @error="$el.style.display='none'"
+              />
+              <span class="text-xs text-gray-400 truncate" x-text="link.domain"></span>
+            </div>
+            <div class="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+              <!-- Mark read/unread -->
+              <button
+                @click="toggleStatus(link)"
+                :title="link.status === 'read' ? 'Mark unread' : 'Mark read'"
+                class="p-1 rounded hover:bg-gray-100 text-gray-400 hover:text-blue-500"
+              >
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                    x-show="link.status !== 'read'"
+                    d="M5 13l4 4L19 7"/>
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                    x-show="link.status === 'read'"
+                    d="M6 18L18 6M6 6l12 12"/>
+                </svg>
+              </button>
+              <!-- Delete -->
+              <button
+                @click="deleteLink(link)"
+                title="Delete"
+                class="p-1 rounded hover:bg-red-50 text-gray-400 hover:text-red-500"
+              >
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6M1 7h22M8 7V5a2 2 0 012-2h4a2 2 0 012 2v2"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Title -->
+          <a :href="link.url" target="_blank" rel="noopener"
+            class="text-sm font-semibold text-gray-800 hover:text-blue-600 leading-snug line-clamp-2"
+            x-text="link.title || link.url"
+          ></a>
+
+          <!-- Summary -->
+          <p class="text-xs text-gray-500 leading-relaxed line-clamp-3" x-text="link.summary"></p>
+
+          <!-- Tags -->
+          <div class="flex flex-wrap gap-1 mt-auto">
+            <template x-for="tag in link.tags" :key="tag">
+              <span
+                @click="activeTag = tag; fetchLinks()"
+                class="tag text-xs bg-blue-50 text-blue-600 px-2 py-0.5 rounded-full hover:bg-blue-100"
+                x-text="tag"
+              ></span>
+            </template>
+          </div>
+
+          <!-- Date -->
+          <p class="text-xs text-gray-300" x-text="link.date_sent || ''"></p>
+        </article>
+      </template>
+    </div>
+
+    <!-- Table view -->
+    <div x-show="!loading && links.length > 0 && viewMode === 'table'" class="overflow-x-auto rounded-xl border border-gray-200 bg-white">
+      <table class="w-full text-sm border-collapse">
+        <thead>
+          <tr class="border-b border-gray-200 bg-gray-50 text-left text-xs font-semibold text-gray-500 uppercase tracking-wide">
+            <th class="px-4 py-3 w-56">Title</th>
+            <th class="px-4 py-3 min-w-[32rem]">Summary</th>
+            <th class="px-4 py-3 w-40">Tags</th>
+            <th class="px-4 py-3 w-24">Date</th>
+            <th class="px-4 py-3 w-14"></th>
+          </tr>
+        </thead>
+        <tbody>
+          <template x-for="link in links" :key="link.id">
+            <tr
+              class="border-b border-gray-100 last:border-0 hover:bg-gray-50 transition-colors align-top"
+              :class="link.status === 'read' ? 'opacity-50' : ''"
+            >
+              <!-- Title -->
+              <td class="px-4 py-3 w-56">
+                <div class="flex items-start gap-2">
+                  <img
+                    :src="'https://www.google.com/s2/favicons?sz=32&domain=' + link.domain"
+                    class="favicon rounded mt-0.5 shrink-0"
+                    @error="$el.style.display='none'"
+                  />
+                  <a
+                    :href="link.url" target="_blank" rel="noopener"
+                    class="font-medium text-gray-800 hover:text-blue-600 leading-snug"
+                    x-text="link.title || link.url"
+                  ></a>
+                </div>
+              </td>
+              <!-- Summary with climate term highlighting -->
+              <td class="px-4 py-3 text-gray-600 leading-relaxed" x-html="highlightSummary(link.summary)"></td>
+              <!-- Tags -->
+              <td class="px-4 py-3">
+                <div class="flex flex-wrap gap-1">
+                  <template x-for="tag in link.tags" :key="tag">
+                    <span
+                      @click="activeTag = tag; fetchLinks()"
+                      class="tag text-xs bg-blue-50 text-blue-600 px-2 py-0.5 rounded-full hover:bg-blue-100 cursor-pointer"
+                      x-text="tag"
+                    ></span>
+                  </template>
+                </div>
+              </td>
+              <!-- Date -->
+              <td class="px-4 py-3 text-xs text-gray-400 whitespace-nowrap" x-text="link.date_sent || ''"></td>
+              <!-- Actions -->
+              <td class="px-4 py-3">
+                <div class="flex items-center gap-1">
+                  <button @click="toggleStatus(link)" :title="link.status === 'read' ? 'Mark unread' : 'Mark read'" class="p-1 rounded hover:bg-gray-100 text-gray-400 hover:text-blue-500">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" x-show="link.status !== 'read'" d="M5 13l4 4L19 7"/>
+                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" x-show="link.status === 'read'" d="M6 18L18 6M6 6l12 12"/>
+                    </svg>
+                  </button>
+                  <button @click="deleteLink(link)" title="Delete" class="p-1 rounded hover:bg-red-50 text-gray-400 hover:text-red-500">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6M1 7h22M8 7V5a2 2 0 012-2h4a2 2 0 012 2v2"/>
+                    </svg>
+                  </button>
+                </div>
+              </td>
+            </tr>
+          </template>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="text-center text-xs text-gray-400 mt-8" x-show="!loading && links.length > 0"
+      x-text="links.length + ' link' + (links.length !== 1 ? 's' : '') + (activeTag || query ? ' matching' : ' total')"></p>
+  </section>
+</main>
+
+<!-- ── ADD LINK MODAL ── -->
+<div x-show="showAdd" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm" @click.self="showAdd = false">
+  <div class="bg-white rounded-2xl shadow-2xl w-full max-w-lg" @click.stop>
+    <div class="flex items-center justify-between p-5 border-b border-gray-100">
+      <h2 class="font-semibold text-gray-800">Add a link</h2>
+      <button @click="showAdd = false" class="text-gray-400 hover:text-gray-600">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+        </svg>
+      </button>
+    </div>
+    <div class="p-5 space-y-4">
+      <div class="flex gap-2">
+        <input
+          type="url"
+          placeholder="https://example.com/article"
+          x-model="addUrl"
+          @keydown.enter="addLink()"
+          :disabled="addingLink"
+          class="flex-1 px-4 py-2 rounded-lg border border-gray-200 bg-gray-50 text-sm focus:outline-none focus:ring-2 focus:ring-green-400 focus:bg-white disabled:opacity-60"
+        />
+        <button
+          @click="addLink()"
+          :disabled="addingLink || !addUrl.trim()"
+          class="shrink-0 flex items-center gap-1.5 bg-green-600 hover:bg-green-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors disabled:opacity-50"
+        >
+          <svg x-show="addingLink" class="spinner w-4 h-4" fill="none" viewBox="0 0 24 24">
+            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
+            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"/>
+          </svg>
+          <span x-show="!addingLink">Add</span>
+        </button>
+      </div>
+
+      <!-- Progress -->
+      <div x-show="addingLink" class="flex items-center gap-2 text-sm text-gray-600">
+        <svg class="spinner w-4 h-4 text-green-500 shrink-0" fill="none" viewBox="0 0 24 24">
+          <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
+          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"/>
+        </svg>
+        <span x-text="addStatus" class="truncate"></span>
+      </div>
+
+      <!-- Result -->
+      <div x-show="addResult" class="rounded-lg p-3 text-sm"
+        :class="addError ? 'bg-red-50 text-red-700' : 'bg-green-50 text-green-700'"
+        x-text="addResult"
+      ></div>
+    </div>
+  </div>
+</div>
+
+<!-- ── IMPORT MODAL ── -->
+<div x-show="showImport" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm" @click.self="showImport = false">
+  <div class="bg-white rounded-2xl shadow-2xl w-full max-w-lg" @click.stop>
+    <div class="flex items-center justify-between p-5 border-b border-gray-100">
+      <h2 class="font-semibold text-gray-800">Import</h2>
+      <button @click="showImport = false" class="text-gray-400 hover:text-gray-600">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+        </svg>
+      </button>
+    </div>
+
+    <!-- Tabs -->
+    <div class="flex border-b border-gray-100">
+      <button
+        @click="importTab = 'whatsapp'"
+        :class="importTab === 'whatsapp' ? 'border-b-2 border-blue-600 text-blue-600 font-medium' : 'text-gray-500 hover:text-gray-700'"
+        class="flex-1 text-sm px-4 py-3 transition-colors"
+      >WhatsApp</button>
+      <button
+        @click="importTab = 'zotero'"
+        :class="importTab === 'zotero' ? 'border-b-2 border-red-500 text-red-600 font-medium' : 'text-gray-500 hover:text-gray-700'"
+        class="flex-1 text-sm px-4 py-3 transition-colors"
+      >Zotero</button>
+    </div>
+
+    <div class="p-5 space-y-4">
+
+      <!-- WhatsApp tab -->
+      <div x-show="importTab === 'whatsapp'">
+        <p class="text-sm text-gray-500 mb-4">
+          In WhatsApp, open your saved-messages conversation → <strong>⋮ Menu → More → Export chat</strong> (without media) → save the <code>.txt</code> file.
+        </p>
+        <label
+          class="flex flex-col items-center justify-center gap-2 border-2 border-dashed border-gray-200 rounded-xl p-8 cursor-pointer hover:border-blue-400 hover:bg-blue-50 transition-colors"
+          @dragover.prevent
+          @drop.prevent="handleDrop($event)"
+        >
+          <svg class="w-8 h-8 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/>
+          </svg>
+          <span class="text-sm text-gray-500">Drop <code>_chat.txt</code> here or click to browse</span>
+          <input type="file" accept=".txt" class="hidden" @change="handleFile($event)"/>
+        </label>
+      </div>
+
+      <!-- Zotero tab -->
+      <div x-show="importTab === 'zotero'">
+        <p class="text-sm text-gray-500 mb-4">
+          In Zotero: <strong>File → Export Library…</strong> → format <strong>CSV</strong> → save the file. Items with a DOI are looked up via CrossRef; items with a URL are fetched directly.
+        </p>
+        <label
+          class="flex flex-col items-center justify-center gap-2 border-2 border-dashed border-gray-200 rounded-xl p-8 cursor-pointer hover:border-red-400 hover:bg-red-50 transition-colors"
+          @dragover.prevent
+          @drop.prevent="handleZoteroDrop($event)"
+        >
+          <svg class="w-8 h-8 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/>
+          </svg>
+          <span class="text-sm text-gray-500">Drop Zotero <code>.csv</code> here or click to browse</span>
+          <input type="file" accept=".csv" class="hidden" @change="handleZoteroFile($event)"/>
+        </label>
+      </div>
+
+      <!-- Progress (shared) -->
+      <div x-show="importing" class="space-y-2">
+        <div class="flex items-center gap-3 text-sm text-gray-600">
+          <svg class="spinner w-4 h-4 text-blue-500 shrink-0" fill="none" viewBox="0 0 24 24">
+            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
+            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"/>
+          </svg>
+          <span x-text="importStatus" class="truncate"></span>
+        </div>
+        <div x-show="importTotal > 0" class="w-full bg-gray-100 rounded-full h-2">
+          <div class="bg-blue-500 h-2 rounded-full transition-all duration-300"
+            :style="'width:' + Math.round((importCurrent / importTotal) * 100) + '%'"></div>
+        </div>
+        <p x-show="importTotal > 0" class="text-xs text-gray-400"
+          x-text="importCurrent + ' / ' + importTotal + ' items processed'"></p>
+      </div>
+
+      <!-- Result -->
+      <div x-show="importResult" class="rounded-lg p-3 text-sm"
+        :class="importError ? 'bg-red-50 text-red-700' : 'bg-green-50 text-green-700'"
+        x-text="importResult"
+      ></div>
+    </div>
+  </div>
+</div>
+
+<script>
+function app() {
+  return {
+    links: [],
+    allTags: [],
+    query: '',
+    activeTag: null,
+    activeStatus: '',
+    loading: true,
+    totalCount: 0,
+    aiMode: false,
+    aiSearching: false,
+    aiAnswer: '',
+    aiSources: [],
+    aiAnswering: false,
+    backfilling: false,
+    backfillStatus: '',
+    fixingTitles: false,
+    fixTitlesStatus: '',
+    fixingSummaries: false,
+    fixSummariesStatus: '',
+    showImport: false,
+    importTab: 'whatsapp',
+    importing: false,
+    importStatus: '',
+    importResult: '',
+    importError: false,
+    importTotal: 0,
+    importCurrent: 0,
+    showAdd: false,
+    addUrl: '',
+    addingLink: false,
+    addStatus: '',
+    addResult: '',
+    addError: false,
+    selectedModel: '',
+    availableModels: [],
+    viewMode: 'cards',
+    climateKeywords: [
+      'anticipatory action','forecast-based financing','forecast-based action',
+      'early action','early warning','trigger mechanism','pre-positioning',
+      'climate risk','physical risk','transition risk','climate-related risk',
+      'climate change','climate adaptation','climate finance','climate resilience',
+      'adaptation','maladaptation','adaptive capacity','climate-proofing',
+      'loss and damage','disaster risk reduction','DRR',
+      'resilience','vulnerability','exposure','hazard','risk assessment',
+      'extreme weather','extreme event','flood','drought','heatwave','heat wave',
+      'wildfire','cyclone','hurricane','typhoon','storm surge','sea level rise',
+      'sea-level','glacial','permafrost','desertification','landslide',
+      'food security','water stress','water scarcity','water security',
+      'nature-based solutions','NbS','ecosystem services','biodiversity','reforestation',
+      'Paris Agreement','NDC','IPCC','UNFCCC','COP','Sendai Framework',
+      'parametric insurance','catastrophe bond','risk transfer','risk financing',
+      'humanitarian','displacement','migration','stranded assets',
+      'preparedness','response','recovery','reconstruction',
+    ],
+
+    highlightSummary(text) {
+      if (!text) return '';
+      const escaped = text
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const sorted = [...this.climateKeywords].sort((a, b) => b.length - a.length);
+      const pattern = sorted.map(kw => kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+      return escaped.replace(
+        new RegExp(`(${pattern})`, 'gi'),
+        '<mark class="bg-green-100 text-green-800 rounded px-0.5 font-medium not-italic">$1</mark>'
+      );
+    },
+
+    async init() {
+      await Promise.all([this.fetchLinks(), this.fetchTags(), this.fetchSettings()]);
+    },
+
+    async fetchSettings() {
+      try {
+        const res = await fetch('/api/settings');
+        const data = await res.json();
+        this.selectedModel = data.model;
+        this.availableModels = data.available_models;
+      } catch(e) { console.error('Failed to load settings', e); }
+    },
+
+    async setModel() {
+      await fetch('/api/settings', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({model: this.selectedModel}),
+      });
+    },
+
+    async addLink() {
+      if (!this.addUrl.trim() || this.addingLink) return;
+      this.addingLink = true;
+      this.addResult = '';
+      this.addError = false;
+      this.addStatus = 'Fetching page…';
+
+      try {
+        const res = await fetch('/api/links/add', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({url: this.addUrl.trim()}),
+        });
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (true) {
+          const {done, value} = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, {stream: true});
+          const lines = buffer.split('\n');
+          buffer = lines.pop();
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            let e; try { e = JSON.parse(line); } catch { continue; }
+            if (e.type === 'status') {
+              this.addStatus = e.message;
+            } else if (e.type === 'progress') {
+              this.addStatus = e.skipped
+                ? `Skipped: ${e.reason || 'already exists'}`
+                : `Processing: ${e.title || e.url}`;
+            } else if (e.type === 'done') {
+              if (e.imported > 0) {
+                this.addResult = `✓ Link added!`;
+                this.addUrl = '';
+                await Promise.all([this.fetchLinks(), this.fetchTags()]);
+              } else {
+                this.addError = true;
+                this.addResult = 'Link was skipped (already exists or could not be processed).';
+              }
+            } else if (e.type === 'error') {
+              this.addError = true;
+              this.addResult = e.message;
+            }
+          }
+        }
+      } catch(e) {
+        this.addError = true;
+        this.addResult = 'Network error: ' + e.message;
+      }
+      this.addingLink = false;
+    },
+
+    async fetchLinks() {
+      this.loading = true;
+      const params = new URLSearchParams();
+      if (this.query)        params.set('q', this.query);
+      if (this.activeTag)    params.set('tag', this.activeTag);
+      if (this.activeStatus) params.set('status', this.activeStatus);
+      const res = await fetch('/api/links?' + params.toString());
+      this.links = await res.json();
+      this.totalCount = this.query || this.activeTag ? this.totalCount : this.links.length;
+      this.loading = false;
+    },
+
+    async fetchTags() {
+      const res = await fetch('/api/tags');
+      this.allTags = await res.json();
+    },
+
+    async toggleStatus(link) {
+      const next = link.status === 'read' ? 'unread' : 'read';
+      await fetch(`/api/links/${link.id}/status`, {
+        method: 'PATCH',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({status: next}),
+      });
+      link.status = next;
+    },
+
+    async fixSummaries() {
+      this.fixingSummaries = true;
+      this.fixSummariesStatus = 'Starting…';
+      try {
+        const res = await fetch('/api/links/fix-summaries');
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (true) {
+          const {done, value} = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, {stream: true});
+          const lines = buffer.split('\n');
+          buffer = lines.pop();
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            let e; try { e = JSON.parse(line); } catch { continue; }
+            if (e.type === 'total') this.fixSummariesStatus = `Fixing 0 / ${e.count}…`;
+            if (e.type === 'progress') this.fixSummariesStatus = `Fixing ${e.current}…`;
+            if (e.type === 'done') {
+              this.fixSummariesStatus = e.processed === 0 ? 'All summaries look good!' : `Done — ${e.processed} summaries fixed`;
+              await this.fetchLinks();
+            }
+          }
+        }
+      } catch(e) { this.fixSummariesStatus = 'Error: ' + e.message; }
+      setTimeout(() => { this.fixingSummaries = false; }, 2500);
+    },
+
+    async fixTitles() {
+      this.fixingTitles = true;
+      this.fixTitlesStatus = 'Starting…';
+      try {
+        const res = await fetch('/api/links/fix-titles');
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (true) {
+          const {done, value} = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, {stream: true});
+          const lines = buffer.split('\n');
+          buffer = lines.pop();
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            let e; try { e = JSON.parse(line); } catch { continue; }
+            if (e.type === 'total') this.fixTitlesStatus = `Fixing 0 / ${e.count}…`;
+            if (e.type === 'progress') this.fixTitlesStatus = `Fixing ${e.current}… ${e.title || ''}`;
+            if (e.type === 'done') {
+              this.fixTitlesStatus = e.processed === 0 ? 'All titles look good!' : `Done — ${e.processed} titles fixed`;
+              await this.fetchLinks();
+            }
+          }
+        }
+      } catch(e) { this.fixTitlesStatus = 'Error: ' + e.message; }
+      setTimeout(() => { this.fixingTitles = false; }, 2500);
+    },
+
+    async backfillEmbeddings() {
+      this.backfilling = true;
+      this.backfillStatus = 'Starting…';
+      try {
+        const res = await fetch('/api/embeddings/backfill');
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (true) {
+          const {done, value} = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, {stream: true});
+          const lines = buffer.split('\n');
+          buffer = lines.pop();
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            let e; try { e = JSON.parse(line); } catch { continue; }
+            if (e.type === 'total') this.backfillStatus = `Indexing 0 / ${e.count}…`;
+            if (e.type === 'progress') this.backfillStatus = `Indexing ${e.current}…`;
+            if (e.type === 'done') this.backfillStatus = `Done — ${e.processed} links indexed`;
+          }
+        }
+      } catch(e) { this.backfillStatus = 'Error: ' + e.message; }
+      setTimeout(() => { this.backfilling = false; }, 2000);
+    },
+
+    async askAI() {
+      if (!this.query.trim() || this.aiSearching) return;
+      this.aiSearching = true;
+      this.aiAnswering = true;
+      this.aiAnswer = '';
+      this.aiSources = [];
+      try {
+        const res = await fetch('/api/search/ask', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({question: this.query}),
+        });
+        const data = await res.json();
+        this.aiAnswer = data.answer || '';
+        this.aiSources = data.sources || [];
+        this.links = data.sources || [];
+      } catch (e) {
+        console.error(e);
+        this.aiAnswer = 'Error generating answer. Please try again.';
+      }
+      this.aiSearching = false;
+      this.aiAnswering = false;
+    },
+
+    async clearAll() {
+      if (!confirm('Delete ALL links? This cannot be undone.')) return;
+      await fetch('/api/links', {method: 'DELETE'});
+      this.links = [];
+      this.allTags = [];
+      this.totalCount = 0;
+    },
+
+    async deleteLink(link) {
+      if (!confirm(`Delete "${link.title || link.url}"?`)) return;
+      await fetch(`/api/links/${link.id}`, {method: 'DELETE'});
+      this.links = this.links.filter(l => l.id !== link.id);
+      this.totalCount = Math.max(0, this.totalCount - 1);
+    },
+
+    handleDrop(event) {
+      const file = event.dataTransfer.files[0];
+      if (file) this.importFile(file);
+    },
+
+    handleFile(event) {
+      const file = event.target.files[0];
+      if (file) this.importFile(file);
+    },
+
+    handleZoteroDrop(event) {
+      const file = event.dataTransfer.files[0];
+      if (file) this.importZoteroFile(file);
+    },
+
+    handleZoteroFile(event) {
+      const file = event.target.files[0];
+      if (file) this.importZoteroFile(file);
+    },
+
+    async importZoteroFile(file) {
+      this.importing = true;
+      this.importResult = '';
+      this.importError = false;
+      this.importTotal = 0;
+      this.importCurrent = 0;
+      this.importStatus = `Reading ${file.name}…`;
+
+      const form = new FormData();
+      form.append('file', file);
+
+      try {
+        const res = await fetch('/api/import/zotero', {method: 'POST', body: form});
+        if (!res.ok || !res.body) {
+          this.importError = true;
+          this.importResult = `Server error (${res.status})`;
+          this.importing = false;
+          return;
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (true) {
+          const {done, value} = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, {stream: true});
+          const lines = buffer.split('\n');
+          buffer = lines.pop();
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            let event;
+            try { event = JSON.parse(line); } catch { continue; }
+
+            if (event.type === 'error') {
+              this.importError = true;
+              this.importResult = event.message;
+            } else if (event.type === 'total') {
+              this.importTotal = event.count;
+              this.importStatus = `Processing ${event.count} Zotero items…`;
+            } else if (event.type === 'progress') {
+              this.importCurrent = event.current;
+              this.importStatus = event.skipped
+                ? `Skipped: ${event.reason || event.url}`
+                : `Imported: ${event.title || event.url}`;
+            } else if (event.type === 'done') {
+              this.importResult = `Done — ${event.imported} imported, ${event.skipped} skipped`;
+              await Promise.all([this.fetchLinks(), this.fetchTags()]);
+            }
+          }
+        }
+      } catch(e) {
+        this.importError = true;
+        this.importResult = 'Network error: ' + e.message;
+      }
+      this.importing = false;
+    },
+
+    async importFile(file) {
+      this.importing = true;
+      this.importResult = '';
+      this.importError = false;
+      this.importTotal = 0;
+      this.importCurrent = 0;
+      this.importStatus = `Reading ${file.name}…`;
+
+      const form = new FormData();
+      form.append('file', file);
+
+      try {
+        const res = await fetch('/api/import', {method: 'POST', body: form});
+        if (!res.ok || !res.body) {
+          this.importError = true;
+          this.importResult = `Server error (${res.status})`;
+          this.importing = false;
+          return;
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (true) {
+          const {done, value} = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, {stream: true});
+          const lines = buffer.split('\n');
+          buffer = lines.pop(); // keep incomplete last line
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            let event;
+            try { event = JSON.parse(line); } catch { continue; }
+
+            if (event.type === 'error') {
+              this.importError = true;
+              this.importResult = event.message;
+            } else if (event.type === 'total') {
+              this.importTotal = event.count;
+              this.importStatus = `Processing ${event.count} links…`;
+            } else if (event.type === 'progress') {
+              this.importCurrent = event.current;
+              this.importStatus = event.skipped
+                ? `Skipped: ${event.reason || event.error || event.url}`
+                : `Saved: ${event.title || event.url}`;
+            } else if (event.type === 'done') {
+              const skipped = event.skipped ? ` (${event.skipped} skipped)` : '';
+              this.importResult = `✓ Imported ${event.imported} link${event.imported !== 1 ? 's' : ''}!${skipped}`;
+              await Promise.all([this.fetchLinks(), this.fetchTags()]);
+            }
+          }
+        }
+      } catch (e) {
+        this.importError = true;
+        this.importResult = 'Network error: ' + e.message;
+      }
+      this.importing = false;
+    },
+  };
+}
+</script>
+</body>
+</html>
